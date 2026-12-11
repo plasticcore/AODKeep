@@ -42,12 +42,13 @@ SystemUI 进程里；`com.miui.aod` 进程只负责设置界面（`AodStyleCateg
 ## 模块做了什么
 
 1. **作用域**：注入 `com.android.systemui`（主）和 `com.miui.aod`（设置界面，可选）。
-2. **主 hook**：`com.miui.aod.doze.MiuiDozeScreenBrightnessController#checkToScreenOff` 直接返回，
-   不再调度 5 分钟定时器。
-3. **兜底 hook**：`com.miui.aod.doze.DozeMachine#requestState` 里拦截
-   `DOZE_AOD_PAUSING` / `DOZE_AOD_PAUSED`。
+2. **拦截类加载**：`com.miui.aod.doze.*` 这些类不在 SystemUI 的 base dex 里，直接 `findClass`
+   会 `ClassNotFoundException`（它们由 SystemUI 的插件 / AOD APK 通过另一个 ClassLoader 加载）。
+   模块挂 `ClassLoader.loadClass` 和 `BaseDexClassLoader.findClass`，等类被加载出来再 hook。
+3. **主 hook**：`MiuiDozeScreenBrightnessController#checkToScreenOff` 直接返回，不再调度 5 分钟定时器。
+4. **兜底 hook**：`DozeMachine#requestState` 里拦截 `DOZE_AOD_PAUSING` / `DOZE_AOD_PAUSED`。
 
-两个 hook 都各自 try/catch，一个失败不影响另一个；失败原因会写进 LSPosed 日志。
+所有 hook 都各自 try/catch，失败原因会写进 LSPosed 日志。
 
 ## 构建
 
@@ -88,14 +89,16 @@ LSPosed → 日志，搜索 `AODKeep`，应该能看到：
 
 ```
 AODKeep: loaded into com.android.systemui (com.android.systemui)
-AODKeep: hooked checkToScreenOff in com.android.systemui
-AODKeep: hooked DozeMachine.requestState in com.android.systemui
+AODKeep: class loading hooks installed
+AODKeep: class seen: com.miui.aod.doze.DozeMachine via ...
+AODKeep: hooked DozeMachine.requestState on ...
 ```
 
 息屏后如果还能看到 `checkToScreenOff() -> blocked` 或 `requestState(DOZE_AOD_PAUSING) -> blocked`，
 说明 hook 已经命中。
 
-> 如果搜不到 `loaded into com.android.systemui`：作用域没勾 System UI，或者没有重启 SystemUI。
+> 如果只有 `not in ... base loader` 而没有 `class seen:`，说明 AOD 的类还没有被加载（息屏一次就会加载），
+> 或者该类用了更特殊的加载方式，把完整日志发出来即可。
 
 ## 回滚
 
